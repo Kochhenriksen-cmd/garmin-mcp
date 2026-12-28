@@ -117,7 +117,13 @@ function unquote(value: string): string {
 
 function installFetchMock(
   drive: FakeDrive,
-  options: { googleTokenError?: boolean; fitError?: boolean } = {},
+  options: {
+    googleTokenError?: boolean;
+    fitError?: boolean;
+    fitErrorStatus?: number;
+    /** Extra activities returned by the Garmin list endpoint. */
+    activities?: Array<{ id: number; date: string; name?: string }>;
+  } = {},
 ) {
   const realFetch = globalThis.fetch;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -188,7 +194,41 @@ function installFetchMock(
             averageHR: 150,
             calories: 700,
           },
+          ...(options.activities ?? []).map((activity) => ({
+            activityId: activity.id,
+            activityName: activity.name ?? "Run",
+            activityType: { typeKey: "running" },
+            startTimeLocal: `${activity.date} 07:30:00`,
+            distance: 5000,
+            duration: 1500,
+            movingDuration: 1500,
+            elevationGain: 20,
+            averageHR: 140,
+            calories: 350,
+          })),
         ]);
+      }
+      const detailId = url.pathname.match(/^\/activity-service\/activity\/(\d+)$/)?.[1];
+      if (detailId && detailId !== "123") {
+        const extra = (options.activities ?? []).find((activity) => String(activity.id) === detailId);
+        return Response.json({
+          activityId: Number(detailId),
+          activityName: extra?.name ?? "Run",
+          activityTypeDTO: { typeKey: "running" },
+          summaryDTO: {
+            activityId: Number(detailId),
+            activityName: extra?.name ?? "Run",
+            startTimeLocal: `${extra?.date ?? "2026-11-29"} 07:30:00`,
+            distance: 5000,
+            duration: 1500,
+            movingDuration: 1500,
+            elevationGain: 20,
+            averageSpeed: 3.33,
+            averageHR: 140,
+            maxHR: 160,
+            calories: 350,
+          },
+        });
       }
       if (url.pathname === "/activity-service/activity/123") {
         return Response.json({
@@ -221,8 +261,12 @@ function installFetchMock(
         });
       }
       if (url.pathname === "/download-service/files/activity/123") {
-        if (options.fitError) return new Response("fit unavailable", { status: 500 });
+        if (options.fitError) return new Response("fit unavailable", { status: options.fitErrorStatus ?? 500 });
         return new Response(zipSync({ "123_ACTIVITY.fit": fitActivity() }));
+      }
+      if (url.pathname.startsWith("/download-service/files/activity/")) {
+        if (options.fitError) return new Response("fit unavailable", { status: options.fitErrorStatus ?? 500 });
+        return new Response(zipSync({ "ACTIVITY.fit": fitActivity() }));
       }
       return new Response("not mocked", { status: 404 });
     }
@@ -844,6 +888,186 @@ describe("Drive sync", () => {
     expect(result).toEqual({ status: "skipped", reason: "sync is disabled" });
     expect(drive.files.size).toBe(0);
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("on-demand sync contract", () => {
+  const todayJst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Tokyo" });
+  const yesterdayJst = () => {
+    const value = new Date(`${todayJst()}T00:00:00Z`);
+    value.setUTCDate(value.getUTCDate() - 1);
+    return value.toISOString().slice(0, 10);
+  };
+
+  it("fetches the second same-day activity that Drive does not have yet", async () => {
+    await seedState();
+    const today = todayJst();
+    const drive = new FakeDrive();
+    installFetchMock(drive, { activities: [{ id: 456, date: today, name: "Evening Run" }] });
+    // Drive already holds the first run; Garmin has both.
+    const seeded = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    await env.SYNC_KV.put("sync:state", JSON.stringify({ ...seeded, syncedActivityIds: ["999"] }));
+
+    const result = await runSync(syncEnv(), { trigger: "on_demand", requestId: "req-1" });
+    expect(result.activities).toBe(1);
+    expect(result.contractStatus).toBe("ok");
+    expect(result.latestActivityIds).toContain("456");
+    expect(drive.paths()).toContain(`Garmin/activities/${today}_456.md`);
+    expect(result.requestId).toBe("req-1");
+    expect(result.sourceCheckedAt).toBeTruthy();
+    expect(result.targetDate).toBe(today);
+    expect(result.pendingTodayCount).toBe(0);
+  });
+
+  it("does not re-download an already synced activity", async () => {
+    await seedState();
+    const today = todayJst();
+    const drive = new FakeDrive();
+    installFetchMock(drive, { activities: [{ id: 456, date: today }] });
+
+    const first = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(first.activities).toBe(1);
+    const fileCount = drive.files.size;
+    const syncedRequests = drive.paths().length;
+
+    const second = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(second.contractStatus).toBe("no_new_data");
+    expect(second.activities).toBe(0);
+    expect(drive.files.size).toBe(fileCount);
+    expect(drive.paths().length).toBe(syncedRequests);
+  });
+
+  it("reports no_new_data with an empty latest id list when Garmin has no run today", async () => {
+    await seedState();
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+    const result = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(result.contractStatus).toBe("no_new_data");
+    expect(result.latestActivityIds).toEqual([]);
+    expect(result.activities).toBe(0);
+  });
+
+  it("keeps the overview and reports pending detail when FIT fails, including 429", async () => {
+    await seedState();
+    const today = todayJst();
+    const drive = new FakeDrive();
+    installFetchMock(drive, { fitError: true, fitErrorStatus: 429, activities: [{ id: 456, date: today }] });
+
+    const result = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(result.contractStatus).toBe("rate_limited");
+    expect(result.errorCode).toBe("rate_limited");
+    expect(result.retryAfterSeconds).toBe(60);
+    expect(result.pendingTodayCount).toBe(1);
+    expect(result.pendingDetailCount).toBeGreaterThanOrEqual(1);
+    expect(drive.paths()).toContain(`Garmin/activities/${today}_456.md`);
+    const latest = drive.fileAt("Garmin/latest-summary.md")!.content;
+    expect(latest).toContain("pending");
+  });
+
+  it("returns running with a bounded retry while another run holds the lock", async () => {
+    await seedState();
+    await env.SYNC_KV.put("sync:lock", JSON.stringify({ requestId: "cron-run", startedAt: Date.now() }));
+    const drive = new FakeDrive();
+    const spy = installFetchMock(drive);
+    const result = await runSync(syncEnv(), { trigger: "on_demand", requestId: "req-2" });
+    expect(result.contractStatus).toBe("running");
+    expect(result.requestId).toBe("cron-run");
+    expect(result.retryAfterSeconds).toBe(5);
+    expect(spy).not.toHaveBeenCalled();
+    expect(drive.files.size).toBe(0);
+    await env.SYNC_KV.delete("sync:lock");
+  });
+
+  it("returns the same result for a repeated request id without running again", async () => {
+    await seedState();
+    const drive = new FakeDrive();
+    const today = todayJst();
+    installFetchMock(drive, { activities: [{ id: 456, date: today }] });
+    const request = new Request(`${BASE}/sync/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: BASE },
+      body: JSON.stringify({ request_id: "req-duplicate" }),
+    });
+    const first = await worker.fetch(
+      request.clone() as Request<unknown, IncomingRequestCfProperties>,
+      syncEnv(),
+      contextWithAccess(createExecutionContext()),
+    );
+    const body = (await first.json()) as { status: string; requestId: string; run_status: string };
+    expect(first.status).toBe(200);
+    expect(body.status).toBe("ok");
+    expect(body.requestId).toBe("req-duplicate");
+    const fileCount = drive.files.size;
+
+    const second = await worker.fetch(
+      request.clone() as Request<unknown, IncomingRequestCfProperties>,
+      syncEnv(),
+      contextWithAccess(createExecutionContext()),
+    );
+    const replay = (await second.json()) as { status: string; requestId: string };
+    expect(replay.status).toBe("ok");
+    expect(replay.requestId).toBe("req-duplicate");
+    expect(drive.files.size).toBe(fileCount);
+  });
+
+  it("marks auth failures as auth_required and keeps the existing files", async () => {
+    await seedState();
+    const seeded = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    await env.SYNC_KV.put(
+      "sync:state",
+      JSON.stringify({ ...seeded, lastSuccessAt: "2026-12-05T00:00:00.000Z" }),
+    );
+    await env.SYNC_KV.put("google:tokens", JSON.stringify({ refreshToken: "refresh" }));
+    const drive = new FakeDrive();
+    installFetchMock(drive, { googleTokenError: true });
+
+    const result = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(result.contractStatus).toBe("auth_required");
+    expect(result.errorCode).toBe("auth_required");
+    const state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    expect(state?.authRequired).toBe(true);
+    expect(state?.lastSuccessAt).toBe("2026-12-05T00:00:00.000Z");
+  });
+
+  it("does not treat yesterday's run as today's, but still fetches it on demand", async () => {
+    await seedState();
+    const yesterday = yesterdayJst();
+    const drive = new FakeDrive();
+    installFetchMock(drive, { activities: [{ id: 456, date: yesterday }] });
+    const result = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(result.activities).toBe(1);
+    expect(result.latestActivityIds).toEqual([]);
+    expect(drive.paths()).toContain(`Garmin/activities/${yesterday}_456.md`);
+  });
+
+  it("returns contract fields in GET /sync and rejects unauthenticated /sync/start", async () => {
+    await seedState();
+    const drive = new FakeDrive();
+    installFetchMock(drive);
+    await runSync(syncEnv(), { trigger: "on_demand" });
+    const response = await worker.fetch(
+      new Request(`${BASE}/sync`) as Request<unknown, IncomingRequestCfProperties>,
+      env,
+      contextWithAccess(createExecutionContext()),
+    );
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      status: "no_new_data",
+      latestActivityIds: [],
+      pendingTodayCount: 0,
+    });
+    expect(body.pendingDetailCount).toBeGreaterThanOrEqual(0);
+    expect(body.requestId).toBeTruthy();
+
+    const denied = await worker.fetch(
+      new Request(`${BASE}/sync/start`, { method: "POST" }) as Request<unknown, IncomingRequestCfProperties>,
+      env,
+      createExecutionContext(),
+    );
+    expect(denied.status).toBe(403);
+    const text = await denied.text();
+    expect(text).not.toContain("latestActivityIds");
+    expect(text).not.toContain("refresh");
   });
 });
 

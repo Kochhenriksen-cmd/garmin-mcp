@@ -398,11 +398,28 @@ export function renderSplitsCsv(fit: DecodedFitFile | null): string {
   return `${[header, ...rows].join("\n")}\n`;
 }
 
+/**
+ * Add a small machine-readable snapshot at the top of latest-summary so an AI
+ * can read freshness without searching for prose. Kept as an HTML comment in
+ * the Markdown file; the human-readable sections below remain unchanged.
+ */
+function freshnessComment(ctx: SyncContext, detailStatus?: DetailStatus, extra?: { sourceCheckedAt?: string; latestActivityIds?: string[]; pendingDetailCount?: number }): string {
+  const meta = {
+    synced_at: ctx.syncedAt,
+    timezone: ctx.timeZone,
+    source_checked_at: extra?.sourceCheckedAt ?? ctx.syncedAt,
+    pending_detail_count: extra?.pendingDetailCount ?? detailStatus?.pending,
+    latest_activity_ids: extra?.latestActivityIds ?? [],
+  };
+  return `<!-- garmin-sync: ${JSON.stringify(meta)} -->\n`;
+}
+
 export function renderLatestSummary(
   days: DailyData[],
   activities: Row[],
   ctx: SyncContext,
   details?: DetailStatus,
+  freshness?: { sourceCheckedAt?: string; latestActivityIds?: string[]; pendingDetailCount?: number },
 ): string {
   const dayRows = days.map((day) => {
     const summary = day.summary ?? {};
@@ -475,7 +492,7 @@ ${mdTable(["Scope", "Complete", "Pending"], detailRows)}
     : "";
 
   return `${frontMatter(days.at(-1)?.date ?? "latest", ctx)}
-# Latest summary
+${freshnessComment(ctx, details, freshness)}# Latest summary
 
 ${ctx.includeGps ? "" : "> GPS coordinates and location names are excluded from this export.\n\n"}
 ## Recovery
