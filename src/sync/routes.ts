@@ -7,7 +7,7 @@
 import { isOwner } from "../auth/access";
 import { runSync } from "./engine";
 import { clearTokens, consumeState, createGoogleAuthUrl, driveRedirectUri, exchangeCode, googleConfigured, loadTokens, revokeGoogle } from "./google";
-import { loadState, saveState } from "./state";
+import { loadState, lockInfo, saveState } from "./state";
 
 /** Warn when no run has completed without errors for this long. */
 const STALE_HOURS = 3;
@@ -30,6 +30,9 @@ export async function handleSyncRoutes(request: Request, env: Env, ctx: Executio
       case "/sync/run":
         if (request.method !== "POST") return methodNotAllowed();
         return Response.json(await runSync(env, { trigger: "manual" }));
+      case "/sync/start":
+        if (request.method !== "POST") return methodNotAllowed();
+        return start(request, env);
       case "/sync/enable":
         if (request.method !== "POST") return methodNotAllowed();
         return setEnabled(env, true);
@@ -58,6 +61,8 @@ export async function handleSyncRoutes(request: Request, env: Env, ctx: Executio
 async function status(env: Env): Promise<Response> {
   const state = await loadState(env);
   const lastSuccessAgeHours = hoursSince(state.lastSuccessAt);
+  const running = await lockInfo(env);
+  const last = state.lastResult;
   return Response.json({
     googleConfigured: googleConfigured(env),
     googleConnected: Boolean(await loadTokens(env)),
@@ -79,9 +84,40 @@ async function status(env: Env): Promise<Response> {
     folder: env.GOOGLE_DRIVE_FOLDER_ID ? "configured folder" : env.SYNC_DRIVE_FOLDER || "Garmin",
     includeGps: String(env.SYNC_INCLUDE_GPS) === "true",
     includeTimeline: String(env.SYNC_INCLUDE_TIMELINE) === "true",
+    // On-demand contract fields. `status` reflects an active run as running.
+    requestId: running ? running.requestId : last?.requestId,
+    status: running ? "running" : (last?.status ?? (state.authRequired ? "auth_required" : null)),
+    sourceCheckedAt: last?.sourceCheckedAt,
+    targetDate: last?.targetDate,
+    latestActivityIds: last?.latestActivityIds ?? [],
+    pendingDetailCount: last?.pendingDetailCount,
+    pendingTodayCount: last?.pendingTodayCount,
+    errorCode: last?.errorCode,
+    retryAfterSeconds: running ? 5 : last?.retryAfterSeconds,
   });
 }
 
+/**
+ * On-demand sync start. Accepts an optional `request_id` in a JSON body and
+ * returns the same outcome for a repeated id. It runs synchronously so the
+ * caller sees the result (or the running state) in one round trip.
+ */
+async function start(request: Request, env: Env): Promise<Response> {
+  const contentType = request.headers.get("content-type") ?? "";
+  let requestId: string | undefined;
+  if (contentType.includes("application/json")) {
+    const body = (await request.json().catch(() => ({}))) as { request_id?: unknown };
+    if (typeof body.request_id === "string" && body.request_id) requestId = body.request_id;
+  }
+  const result = await runSync(env, { trigger: "on_demand", requestId });
+  // The on-demand contract uses `status` for queued/running/ok/partial/...;
+  // keep the legacy runSync status under `run_status` for the old callers.
+  return Response.json({
+    ...result,
+    run_status: result.status,
+    status: result.contractStatus ?? result.status,
+  });
+}
 async function setup(env: Env, url: URL): Promise<Response> {
   const state = await loadState(env);
   const connected = Boolean(await loadTokens(env));
@@ -109,6 +145,7 @@ async function setup(env: Env, url: URL): Promise<Response> {
 
   const controls = connected && !authRequired
     ? `<form method="post" action="/sync/run"><button>Run sync now</button></form>
+       <form method="post" action="/sync/start"><button>Fetch latest now</button></form>
        <form method="post" action="${state.enabled ? "/sync/disable" : "/sync/enable"}"><button>${state.enabled ? "Disable scheduled sync" : "Enable scheduled sync"}</button></form>
        <form method="post" action="/oauth/google/revoke"><button class=secondary>Disconnect Google Drive</button></form>`
     : "";
@@ -129,11 +166,13 @@ ${connect}
   <dt>Last partial success</dt><dd>${escape(state.lastPartialAt ?? "never")}</dd>
   <dt>Google auth</dt><dd>${authRequired ? "reconnect required" : "ok"}</dd>
   <dt>Last counts</dt><dd>${state.counts ? escape(JSON.stringify(state.counts)) : "—"}</dd>
+  <dt>Last status</dt><dd>${escape(state.lastResult?.status ?? "—")}</dd>
+  <dt>Garmin checked</dt><dd>${escape(state.lastResult?.sourceCheckedAt ?? "—")}</dd>
 </dl>
 ${error}
 <p class=muted>${last}<br>${partial}</p>
 <div class=actions>${controls}</div>
-<p class=muted>Status JSON: <a href="/sync">/sync</a>. The hourly cron runs only while sync is enabled.</p>`,
+<p class=muted>Status JSON: <a href="/sync">/sync</a>. <code>Fetch latest now</code> checks today and yesterday only. The hourly cron runs only while sync is enabled.</p>`,
   );
 }
 

@@ -176,6 +176,14 @@ Garmin/
 | `lastError` | 最後のエラー。部分成功の場合は失敗した項目の先頭 |
 | `authRequired` | Google が OAuth grant を拒否した状態。再接続するまで Cron はスキップ |
 | `lastAuthErrorAt` | 認証エラーを記録した時刻 |
+| `requestId` | 現在実行中のリクエストID（なければ直近完了分） |
+| `status` | 実行中は `running`、それ以外は直近の完了状態（`ok` / `partial` / `no_new_data` / `rate_limited` / `auth_required` / `error`、未実行は `null`） |
+| `sourceCheckedAt` | Garmin の活動一覧の取得に成功した時刻 |
+| `targetDate` | 対象日（`TIMEZONE` 基準の今日） |
+| `latestActivityIds` | 対象日の活動ID（新しい順、最大20件） |
+| `pendingDetailCount` / `pendingTodayCount` | 詳細（FIT）が未完了の活動数（取得範囲全体 / 今日） |
+| `errorCode` | 匿名化した失敗カテゴリ（`auth_required` / `rate_limited` / `garmin_auth` / `timeout` / `garmin_server` / `drive_N` / `unknown` など。本文や秘密は含まない） |
+| `retryAfterSeconds` | 実行中やレート制限時に呼び出し側が待つ秒数 |
 
 - `authRequired: true` のときは `/sync/setup` に再接続ボタンが出ます。再接続するまで定期同期は実行しません（毎時の無駄な失敗を避けるため）。
 - 部分成功（`status: "partial"`）では `lastSuccessAt` を更新せず、`lastPartialAt` と `lastError` を残します。失敗した日・活動は次回再試行します。
@@ -183,6 +191,14 @@ Garmin/
 - 活動は **今日 → 直近 `SYNC_RECENT_DAYS` 日（新しい順）→ それより古い未同期（古い順）→ 同期済み** の順で処理します。1回の上限が1件でも、今日の活動が過去のバックフィルの後ろに隠れません。
 - 新しい活動が続いても履歴が止まらないよう、`SYNC_BACKFILL_EVERY` 回に1回は最も古い未同期バックフィルを先頭にします（既定4回）。失敗した活動は同じ優先度の中で後ろに回しますが、候補からは外しません。
 - `latest-summary.md` の活動表には `Details` 列（`complete` / `pending`）があり、最近7日・90日・今日の詳細ファイルの完了数と未完了数を表示します。概要が先に書かれ、FIT の詳細・ラップ・スプリットが未完了でも、概要と詳細のどちらが欠けているか分かります。
+
+## 9.1.1 オンデマンド同期（今日・昨日のみ）
+
+- `/sync/setup` の **Fetch latest now**、または `POST /sync/start` で、同じエンジンを今日と昨日に限定して実行できます。JSON 本文に `{"request_id":"..."}` を渡すと、同じIDの再送は保存済みの結果を返し、二重実行しません。
+- 既存の Cloudflare Access の所有者チェックだけを使い、新しい OAuth スコープは増やしません。未認証の `/sync/start` は 403 です。
+- 対象は今日・昨日の未同期活動のみで、バックフィルのカーソルと公平性の順番は変えません。詳細（FIT）が失敗しても概要は保存し、`pending` として返します。
+- 既に別の同期が動いている場合は `status: "running"` と `retryAfterSeconds: 5` を返します。`GET /sync` で状態を確認できます。
+- `latest-summary.md` の先頭には鮮度確認用の HTML コメント `<!-- garmin-sync: {...} -->` が入ります。
 
 ## 9.2 OAuth の公開状態（Testing / In production）
 
@@ -225,3 +241,4 @@ Google Auth Platform の「対象」には **Testing** と **In production** が
 - 2026-12-06 に、同意画面の本番公開用に `/home` と `/privacy` を追加し、Google Auth Platform のブランディングに設定して **対象 → アプリを公開** を実行しました。公開ステータスが「本番環境」になったこと、公開後に再接続して手動同期が `{"status":"ok","days":3,"activities":1,"files":12}` で完了したことを実環境で確認しています。7 日ごとの再接続は不要になりました。
 - 本番公開後は、公開前に発行されたリフレッシュトークンが残っていると 7 日で切れるため、一度だけ `/sync/setup` から再接続してください。
 - 2026-12-07 に、90日バックフィルの途中でも最新の未同期アクティビティが過去の未同期より先に同期されること、`latest-summary.md` の `Details` が最新活動を `complete`、未完了の古い活動を `pending` と表示することを実環境で確認しました。健康値そのものはここには記録しません。
+- オンデマンド同期（`/sync/start` と `GET /sync` の契約フィールド）はモックテスト（同日2件、既存IDの再取得なし、FIT失敗と429、ロック競合、同一リクエストIDの再送、認証エラー、昨日の活動、未認証403）で確認済みです。実環境での計測は未実施です。
