@@ -762,6 +762,25 @@ function integer(value: string | undefined, fallback: number): number {
 }
 
 function message(error: unknown): string {
+  // Keep upstream response bodies and account details out of state, API
+  // responses and logs. Garmin errors append the body after " Garmin said:";
+  // Drive and OAuth errors append it after their status text.
+  if (error instanceof GarminApiError) {
+    const text = error.message;
+    const index = text.indexOf(" Garmin said:");
+    return index >= 0 ? text.slice(0, index) : text;
+  }
+  if (error instanceof DriveError) {
+    return error.status === 404
+      ? "Google Drive file or folder was not found (404)."
+      : `Google Drive request failed (HTTP ${error.status}).`;
+  }
+  if (error instanceof GoogleAuthError) {
+    if (error.status === 400 || error.status === 401) {
+      return "Google rejected the OAuth grant. Connect Drive again.";
+    }
+    return `Google authentication request failed (HTTP ${error.status}).`;
+  }
   return error instanceof Error ? error.message : String(error);
 }
 
