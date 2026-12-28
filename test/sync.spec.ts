@@ -121,6 +121,10 @@ function installFetchMock(
     googleTokenError?: boolean;
     fitError?: boolean;
     fitErrorStatus?: number;
+    /** Return this Garmin error (with a body) for the daily summary request. */
+    dailyError?: { status: number; body: string };
+    /** Return this Drive error (with a body) for file uploads. */
+    driveUploadError?: { status: number; body: string };
     /** Extra activities returned by the Garmin list endpoint. */
     activities?: Array<{ id: number; date: string; name?: string }>;
   } = {},
@@ -130,6 +134,9 @@ function installFetchMock(
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin === GARMIN) {
       if (url.pathname.endsWith("/personal-api-key/token")) return new Response("token");
+      if (url.pathname === "/usersummary-service/usersummary/daily" && options.dailyError) {
+        return new Response(options.dailyError.body, { status: options.dailyError.status });
+      }
       if (url.pathname === "/usersummary-service/usersummary/daily") {
         return Response.json({
           calendarDate: url.searchParams.get("calendarDate"),
@@ -279,7 +286,13 @@ function installFetchMock(
       }
       return Response.json({ access_token: "google-access", expires_in: 3600, token_type: "Bearer" });
     }
-    if (url.hostname === "www.googleapis.com") return drive.handle(url, init);
+    if (url.hostname === "www.googleapis.com") {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (options.driveUploadError && method === "POST" && url.pathname.startsWith("/upload/")) {
+        return new Response(options.driveUploadError.body, { status: options.driveUploadError.status });
+      }
+      return drive.handle(url, init);
+    }
     return realFetch(input, init);
   });
 }
@@ -1038,6 +1051,24 @@ describe("on-demand sync contract", () => {
     expect(result.activities).toBe(1);
     expect(result.latestActivityIds).toEqual([]);
     expect(drive.paths()).toContain(`Garmin/activities/${yesterday}_456.md`);
+  });
+
+  it("keeps upstream response bodies and secrets out of sync errors, state and logs", async () => {
+    await seedState();
+    const secret = "SECRET-UPSTREAM-BODY-Token123";
+    const drive = new FakeDrive();
+    installFetchMock(drive, {
+      dailyError: { status: 400, body: secret },
+      driveUploadError: { status: 403, body: secret },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const result = await runSync(syncEnv(), { trigger: "on_demand" });
+    expect(result.contractStatus).not.toBe("ok");
+    expect(JSON.stringify(result)).not.toContain(secret);
+    const state = await env.SYNC_KV.get<SyncState>("sync:state", "json");
+    expect(JSON.stringify(state)).not.toContain(secret);
+    expect(log.mock.calls.flat().join(" ")).not.toContain(secret);
   });
 
   it("returns contract fields in GET /sync and rejects unauthenticated /sync/start", async () => {

@@ -57,7 +57,9 @@ export async function safely(run: () => Promise<CallToolResult>): Promise<CallTo
     return await run();
   } catch (cause) {
     if (cause instanceof GarminApiError) return error(cause.message);
-    console.error(JSON.stringify({ message: "tool failed", error: String(cause) }));
+    // Never log the raw error string: it can echo upstream bodies or URLs.
+    const errorType = cause instanceof Error ? cause.name : typeof cause;
+    console.error(JSON.stringify({ message: "tool failed", errorType }));
     return error("Unexpected error while talking to Garmin. Retry; if it keeps failing, check the Worker logs.");
   }
 }

@@ -92,7 +92,16 @@ export default {
   scheduled(_controller, env, ctx) {
     ctx.waitUntil(
       runSync(env, { trigger: "cron" }).then((result) => {
-        if (result.status === "error") console.error(JSON.stringify({ message: "drive sync failed", reason: result.reason }));
+        // Log only an anonymised category: the raw reason may carry upstream
+        // response text, and Worker logs are not the place for that.
+        if (result.status === "error") {
+          console.error(
+            JSON.stringify({
+              message: "drive sync failed",
+              errorCode: result.errorCode ?? result.contractStatus ?? "unknown",
+            }),
+          );
+        }
       }),
     );
   },
