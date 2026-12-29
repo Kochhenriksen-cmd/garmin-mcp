@@ -35,7 +35,7 @@ async function show(request: Request, env: Env, access: CloudflareAccessContext)
   const identity = await access.getIdentity();
   const email = typeof identity?.email === "string" ? identity.email : undefined;
   consent.headers.set("Content-Type", "text/html; charset=utf-8");
-  return new Response(consentPage(details, consent.handle, email), { headers: consent.headers });
+  return new Response(consentPage(details, consent.handle, email, !!env.INTERVALS_API_KEY), { headers: consent.headers });
 }
 
 async function submit(request: Request, env: Env): Promise<Response> {
@@ -60,7 +60,7 @@ async function submit(request: Request, env: Env): Promise<Response> {
   return new Response(null, { status: 302, headers: approved.headers });
 }
 
-function consentPage(details: ConsentDescription, handle: string, email: string | undefined): string {
+function consentPage(details: ConsentDescription, handle: string, email: string | undefined, plansWorkouts: boolean): string {
   const name = escape(details.clientName);
   const origin = details.clientDomain
     ? `Published by <strong>${escape(details.clientDomain)}</strong>.`
@@ -74,7 +74,7 @@ function consentPage(details: ConsentDescription, handle: string, email: string 
     `<h1>Give ${name} access?</h1>
 <p>${origin} Access will be sent to <strong>${escape(details.redirectHost)}</strong>.</p>
 ${loopback}
-<p>It will be able to <strong>read</strong> your Garmin Connect data (activities, sleep, health). It cannot change anything.</p>
+<p>It will be able to <strong>read</strong> your Garmin Connect data (activities, sleep, health). It cannot change anything in Garmin.${plansWorkouts ? " It can also <strong>add, change and delete planned workouts</strong> in your intervals.icu calendar." : ""}</p>
 <form method="post">
   <input type="hidden" name="handle" value="${escape(handle)}">
   <div class=actions>

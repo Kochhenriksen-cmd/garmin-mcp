@@ -2,6 +2,8 @@
 interface Env {
   /** Injected by OAuthProvider into the default handler. */
   OAUTH_PROVIDER: import("@cloudflare/workers-oauth-provider").OAuthHelpers;
+  /** Optional intervals.icu API key: turns on the planned-workout tools. */
+  INTERVALS_API_KEY?: string;
   /** Optional Google OAuth client for Drive sync. */
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;

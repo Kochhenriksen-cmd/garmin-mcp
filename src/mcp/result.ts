@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { GarminApiError } from "../garmin/client";
+import { IntervalsApiError } from "../intervals/client";
 
 /**
  * Upper bound for one tool result, in characters (~25k tokens). Larger results
@@ -56,11 +57,11 @@ export async function safely(run: () => Promise<CallToolResult>): Promise<CallTo
   try {
     return await run();
   } catch (cause) {
-    if (cause instanceof GarminApiError) return error(cause.message);
+    if (cause instanceof GarminApiError || cause instanceof IntervalsApiError) return error(cause.message);
     // Never log the raw error string: it can echo upstream bodies or URLs.
     const errorType = cause instanceof Error ? cause.name : typeof cause;
     console.error(JSON.stringify({ message: "tool failed", errorType }));
-    return error("Unexpected error while talking to Garmin. Retry; if it keeps failing, check the Worker logs.");
+    return error("Unexpected error. Retry; if it keeps failing, check the Worker logs.");
   }
 }
 

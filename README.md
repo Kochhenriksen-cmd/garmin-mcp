@@ -99,6 +99,18 @@ Prompts (shortcuts that clients show as commands):
 - `readiness_check`: how ready am I to train today? Combines sleep, HRV, Body Battery, resting heart rate, stress and recent load.
 - `training_review`: a review of recent weeks of training (volume, intensity, recovery).
 
+### Planned workouts (optional)
+
+With the `INTERVALS_API_KEY` secret set, three more tools read and change planned workouts in your [intervals.icu](https://intervals.icu) calendar, which sends the next 7 days to the watch. Without it they are not registered and the server stays read-only.
+
+| Tool | Does |
+|---|---|
+| `intervals_list_workouts` | Lists planned workouts for a range |
+| `intervals_save_runs` | Creates or updates structured runs; checks the steps first and never duplicates a run with the same date and name |
+| `intervals_delete_workouts` | Deletes planned workouts by ID; races, notes and activities are refused |
+
+Create the key under intervals.icu → Settings → Developer Settings, and connect intervals.icu to Garmin there with *Upload planned workouts* on.
+
 ## Repository layout
 
 ```

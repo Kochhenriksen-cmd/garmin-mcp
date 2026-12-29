@@ -2,16 +2,22 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { GarminClient } from "../garmin/client";
 import { today } from "../garmin/dates";
+import { IntervalsClient } from "../intervals/client";
 import type { ToolContext } from "./context";
 import { registerActivityTools } from "./tools/activities";
 import { registerBodyTools } from "./tools/body";
 import { registerDailyTools } from "./tools/daily";
+import { registerPlannedWorkoutTools } from "./tools/planned-workouts";
 import { registerProfileTools } from "./tools/profile";
 import { registerSleepTools } from "./tools/sleep";
 
 export const SERVER_INFO = { name: "garmin-mcp", title: "Garmin Connect", version: "0.1.0" } as const;
 
-function instructions(date: string, timeZone: string): string {
+const PLANNED_WORKOUTS = `
+
+Planned workouts: intervals_list_workouts, intervals_save_runs and intervals_delete_workouts read and change the user's intervals.icu calendar, which sends the next 7 days to the watch. Change the calendar only when the user asks for it, and list the affected dates first to avoid duplicates.`;
+
+function instructions(date: string, timeZone: string, plansWorkouts: boolean): string {
   const weekday = new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
   return `Read-only access to the user's own Garmin Connect data through Garmin's official Personal API.
 
@@ -22,14 +28,14 @@ Choosing tools:
 - Trends: garmin_get_daily_summaries, garmin_get_sleep_history, garmin_get_hrv_history, garmin_get_steps, garmin_get_stress, garmin_get_body_battery. Long ranges are split into the windows Garmin allows automatically. For months or a year, use period=week or period=month on the daily and sleep summaries and on garmin_get_weigh_ins, and groupBy on garmin_search_activities for distance or time totals; don't add up rows yourself.
 - Training: garmin_search_activities to find activities, garmin_get_activity for the summary and splits, garmin_get_activity_fit for laps and the second-by-second timeline.
 
-Units are metric unless noted: distance in metres, duration in seconds, speed in m/s, weight in kilograms. Timestamps are ISO 8601: fields ending in GMT are UTC; fields ending in Local are wall-clock time in the watch's time zone at that moment, which changes when the user travels. Bulky sample arrays are left out unless a tool's includeSamples/includeReadings/includeRecords option is set. The Personal API is read-only and has no training readiness, VO2 max, race predictions, devices, gear, courses or workout uploads; say so rather than estimating them. Fitness age (garmin_get_fitness_age) is the closest fitness indicator available.`;
+Units are metric unless noted: distance in metres, duration in seconds, speed in m/s, weight in kilograms. Timestamps are ISO 8601: fields ending in GMT are UTC; fields ending in Local are wall-clock time in the watch's time zone at that moment, which changes when the user travels. Bulky sample arrays are left out unless a tool's includeSamples/includeReadings/includeRecords option is set. The Personal API is read-only and has no training readiness, VO2 max, race predictions, devices, gear, courses or workout uploads; say so rather than estimating them. Fitness age (garmin_get_fitness_age) is the closest fitness indicator available.${plansWorkouts ? PLANNED_WORKOUTS : ""}`;
 }
 
 /** Build a fresh server per request (the handler is stateless). */
 export function createServer(env: Env): McpServer {
   const timeZone = env.TIMEZONE || "UTC";
   const ctx: ToolContext = {
-    server: new McpServer(SERVER_INFO, { instructions: instructions(today(timeZone), timeZone) }),
+    server: new McpServer(SERVER_INFO, { instructions: instructions(today(timeZone), timeZone, !!env.INTERVALS_API_KEY) }),
     garmin: new GarminClient({ apiKey: env.GARMIN_API_KEY, region: env.GARMIN_REGION, kv: env.OAUTH_KV }),
     today: today(timeZone),
   };
@@ -39,6 +45,10 @@ export function createServer(env: Env): McpServer {
   registerActivityTools(ctx);
   registerBodyTools(ctx);
   registerProfileTools(ctx);
+  // Optional: without the secret the server stays read-only.
+  if (env.INTERVALS_API_KEY) {
+    registerPlannedWorkoutTools(ctx.server, new IntervalsClient({ apiKey: env.INTERVALS_API_KEY }), ctx.today);
+  }
   registerPrompts(ctx.server);
   return ctx.server;
 }
